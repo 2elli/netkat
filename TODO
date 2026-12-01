@@ -1,13 +1,17 @@
-- Backward not implemented (line 328 in lib/netkat/nka.ml)
-- Forall/Exists are not implemented (TODO line 244 in lib/netkat/nkexp.ml)
-- command-level expr not implemented (TODO line 29 in lib/netkat/nkpl_parser.ml)
-- rangesum not implemented (TODO line 93 in lib/netkat/nkpl_parser.ml)
-- The following do not parse:
-examples/examples/nkpl/2x2-fabric-slice.nkpl
-examples/examples/nkpl/altmethod.nkpl
-examples/examples/nkpl/popl14.nkpl
-examples/examples/nkpl/scratchpad.nkpl
-
+- Forall/Exists are only partly implemented: `forall @f e` and `exists @f e`
+  parse (nk_exp in lib/netkat/nkpl_parser.mly), but Interp.eval
+  (lib/netkat/interp.ml) handles Forall only when the body is skip or drop
+  and otherwise fails with "TODO FORALL"; Exists always fails with
+  "TODO EXISTS". The Unicode forms are not lexed.
+- command-level expr not implemented: a bare expression as a command is
+  commented out in nkpl_cmd (lib/netkat/nkpl_parser.mly).
+- rangesum `f a..b` is lowered by enumeration to f=a + ... + f=b (a > b is a
+  parse error). Large ranges produce large unions; interval or prefix
+  lowering would be smaller.
+- No native 128-bit values: Value.t = int (63-bit OCaml int), so IPv6
+  addresses cannot be represented directly.
+- The following do not parse (checked individually with netkat-parse; a full
+  `make parse` run was not repeated):
 examples/examples/nkpl/demo.nkpl
 examples/examples/nkpl/e1.nkpl
 examples/examples/nkpl/e11.nkpl
@@ -29,4 +33,4 @@ examples/examples/nkpl/test_and_set.nkpl
 examples/examples/nkpl/test1.nkpl
 examples/examples/nkpl/upf.nkpl
 
-(lambdas, subscripts, slice)
+(lambdas, subscripts, slice, unicode math symbols)

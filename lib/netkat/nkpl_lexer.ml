@@ -83,6 +83,32 @@ let newline = [%sedlex.regexp? '\n']
 let comment = [%sedlex.regexp? "--", Star (Compl (Chars "\n")), '\n']
 let cidr = [%sedlex.regexp? (Plus digit, '.', Plus digit, '.', Plus digit, '.', Plus digit, '/', Plus digit) | (Plus digit, '.', Plus digit, '.', Plus digit, '.', Plus digit) ]
 
+(* Raised for any text the lexer cannot turn into a token. The message starts
+   with "line N, column C:" (the start of the offending lexeme). *)
+exception Error of string
+
+let fail buf fmt =
+  let first, _ = Sedlexing.lexing_positions buf in
+  Printf.ksprintf
+    (fun s ->
+      raise (Error (Printf.sprintf "line %d, column %d: %s"
+                      first.pos_lnum (first.pos_cnum - first.pos_bol) s)))
+    fmt
+
+(* Sedlex's [_] case consumes nothing, so the character is read here. *)
+let unrecognized buf =
+  let s = Sedlexing.Utf8.lexeme buf in
+  let s =
+    if s <> "" then s
+    else match Sedlexing.next buf with
+      | Some u -> let b = Buffer.create 4 in Buffer.add_utf_8_uchar b u; Buffer.contents b
+      | None -> "" in
+  fail buf "unrecognized character %S" s
+
+let cidr_of_lexeme buf =
+  let s = Sedlexing.Latin1.lexeme buf in
+  try Cidr.of_string s with Failure m -> fail buf "%s" m
+
 let rec peek_token state buf =
   if Queue.is_empty state.lookahead then begin
     let t = raw_token buf in
@@ -122,7 +148,6 @@ and raw_token buf =
   | "tikz" ->  TIKZ
   | "netsrc" -> NETSRC
   | "netdst" -> NETDST
-  | "cidr" ->  CIDR (Cidr.of_string (Sedlexing.Latin1.lexeme buf))
   | "drop"
   | "emp" ->  DROP
   | "eps"
@@ -139,7 +164,7 @@ and raw_token buf =
   | "do" ->  DO
   | ".." ->  DOTDOT
   | "in" ->  IN
-  | cidr ->  CIDR (Cidr.of_string (Sedlexing.Latin1.lexeme buf))
+  | cidr ->  CIDR (cidr_of_lexeme buf)
   | '(' ->  LPAR
   | ')' ->  RPAR
   | '[' ->  LBRACE
@@ -167,7 +192,11 @@ and raw_token buf =
   | "!==" ->  NEQUIV
   | "<=" ->  LEQ
   | "!=" ->  NTST
-  | number ->  (NUM (int_of_string (Sedlexing.Latin1.lexeme buf)))
+  | number ->
+    let s = Sedlexing.Latin1.lexeme buf in
+    (match int_of_string_opt s with
+     | Some n -> NUM n
+     | None -> fail buf "number %s is out of range" s)
 
   (* Unicode symbols for compatibility with 5stars *)
   | math -> let s = Sedlexing.Utf8.lexeme buf in
@@ -191,11 +220,7 @@ and raw_token buf =
             | "\u{2262}" ->  NEQUIV (* ≢ *)
             | "\u{2260}" ->  NTST   (* ≠ *)
             | "\u{2208}" ->  IN     (* ∈ *)
-            | _ ->
-                let first,last = Sedlexing.lexing_positions buf in
-                let () = Printf.printf "unknown math symbol: %s (line %d, col %d)\n%!"
-                             s first.pos_lnum (first.pos_cnum - first.pos_bol) in
-                exit 1
+            | _ -> fail buf "unknown math symbol %S" s
             end
   | 'T' -> SKIP
   | letteru, Star alphanum ->
@@ -206,11 +231,7 @@ and raw_token buf =
       | "\u{03b5}" ->  SKIP  (* ε *)
       | "\u{03b4}" ->  DUP    (* δ *)
       | "\u{03bb}" ->  LAMBDA (* λ *)
-      | _ ->
-         let first,last = Sedlexing.lexing_positions buf in
-         let () = Printf.printf "unrecognized character line %d, col %d\n%!"
-                        first.pos_lnum (first.pos_cnum - first.pos_bol) in
-         exit 1
+      | _ -> unrecognized buf
       end
   | '@', Plus alphanum ->
     let s = Sedlexing.Utf8.lexeme buf in
@@ -220,8 +241,9 @@ and raw_token buf =
       let s = Sedlexing.Latin1.lexeme buf in
       let fn = String.sub s 1 (String.length s - 2) in
        (FILENAME fn)
+  | '"', fn ->
+      fail buf
+        "unterminated string %s (a file name holds only letters, digits and . / _ - and ends with \")"
+        (Sedlexing.Utf8.lexeme buf)
   | eof -> EOF
-  | _ -> let first,last = Sedlexing.lexing_positions buf in
-         let () = Printf.printf "unrecognized character line %d, col %d\n%!"
-                        first.pos_lnum (first.pos_cnum - first.pos_bol) in
-         exit 1
+  | _ -> unrecognized buf

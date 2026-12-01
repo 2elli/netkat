@@ -170,7 +170,20 @@ let union_pair =
   in
   Memo_op.memo2_com Union union_pair
 
-let union = List.fold_left union_pair drop
+(* union is associative and commutative and the representation is
+   canonical (hash-consed), so reducing the list pairwise as a balanced tree
+   returns the same physical value as [List.fold_left union_pair drop], with
+   O(n log n) work instead of the fold's O(n^2) when the n terms test
+   distinct values of one field. *)
+let union lst =
+  let rec pairs acc = function
+    | a :: b :: rest -> pairs (union_pair a b :: acc) rest
+    | l -> List.rev_append acc l in
+  let rec go = function
+    | [] -> drop
+    | [x] -> x
+    | l -> go (pairs [] l) in
+  go lst
 
 let le sp1ref sp2ref =
   let sp1, sp2 = (!sp1ref, !sp2ref) in

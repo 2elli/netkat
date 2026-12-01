@@ -128,31 +128,32 @@ let rec eval ((env: Env.t), (m: Value.S.t Field.M.t option)) (e: Nkexp.t) : (Env
       (*printf "env: %s\n" (Env.to_string env2);*)
       (*printf "EVAL APP: %s --> %s\n" (Nkexp.to_string e) (Nk.to_string result);*)
 
+(* Runs a parser. A syntax error, a lexer error (Nkpl_lexer.Error) or a
+   Failure raised by a parser action (e.g. an empty rangesum) is printed
+   through [out] and exits 1. *)
+let run_parser out lexbuf parser lexer =
+  try parser lexer with
+  | Nkpl_parser.Error _ ->
+    let (x,_) = Sedlexing.lexing_positions lexbuf in
+    printf out "Parse error: %s (%d:%d)\n" (Sedlexing.Utf8.lexeme lexbuf) x.pos_lnum (x.pos_cnum - x.pos_bol);
+    exit 1
+  | Nkpl_lexer.Error m | Failure m ->
+    printf out "Parse error: %s\n" m;
+    exit 1
+
 let rec parse_file_with_env out (env: Env.t) (fn: string) : Nkcmd.t list =
   In_channel.with_open_text fn (fun f ->
     let lexbuf = Sedlexing.Utf8.from_channel f in
     let lexer  = Sedlexing.with_tokenizer (Nkpl_lexer.token (Nkpl_lexer.fresh_state ())) lexbuf in
     let parser = MenhirLib.Convert.Simplified.traditional2revised Nkpl_parser.nkpl_file in
-    (try
-      parser lexer
-    with
-      | Nkpl_parser.Error s ->
-        let (x,y) = Sedlexing.lexing_positions lexbuf in
-        printf out "Parse error: %s (%d:%d)\n" (Sedlexing.Utf8.lexeme lexbuf) x.pos_lnum (x.pos_cnum - x.pos_bol);
-        exit 1)
+    run_parser out lexbuf parser lexer
   )
 
 and parse_string out (env: Env.t) (s: string) : Nkcmd.t option =
   let lexbuf = Sedlexing.Utf8.from_string s in
   let lexer  = Sedlexing.with_tokenizer (Nkpl_lexer.token (Nkpl_lexer.fresh_state ())) lexbuf in
   let parser = MenhirLib.Convert.Simplified.traditional2revised Nkpl_parser.single_cmd in
-  (try
-    parser lexer
-  with
-    | Nkpl_parser.Error s ->
-      let (x,y) = Sedlexing.lexing_positions lexbuf in
-      printf out "Parse error: %s (%d:%d)\n" (Sedlexing.Utf8.lexeme lexbuf) x.pos_lnum (x.pos_cnum - x.pos_bol);
-      exit 1)
+  run_parser out lexbuf parser lexer
 
 and parse_file out (fn: string) : Nkcmd.t list =
   parse_file_with_env out Env.empty fn
@@ -181,13 +182,7 @@ and parse_program_string out (env: Env.t) (s: string) : Nkcmd.t list =
   let lexbuf = Sedlexing.Utf8.from_string s in
   let lexer  = Sedlexing.with_tokenizer (Nkpl_lexer.token (Nkpl_lexer.fresh_state ())) lexbuf in
   let parser = MenhirLib.Convert.Simplified.traditional2revised Nkpl_parser.nkpl_file in
-  (try
-    parser lexer
-  with
-    | Nkpl_parser.Error s ->
-      let (x,y) = Sedlexing.lexing_positions lexbuf in
-      printf out "Parse error: %s (%d:%d)\n" (Sedlexing.Utf8.lexeme lexbuf) x.pos_lnum (x.pos_cnum - x.pos_bol);
-      exit 1)
+  run_parser out lexbuf parser lexer
 
 and interp_program_string out ((env: Env.t), (m: Value.S.t Field.M.t option)) (s: string) : (Nkcmd.t list * (Env.t * Value.S.t Field.M.t option) * result list) =
   let cmds = parse_program_string out env s in

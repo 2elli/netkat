@@ -132,8 +132,9 @@ nk_exp:
   ;
 
 nk_sum:
-  | r1=nk_diff; PLUS; r2=nk_sum { Nkexp.union_pair r1 r2 }
-  | r=nk_diff { r }
+  (* One O(n log n) union of the whole chain; the same value as the
+     right-nested [Nkexp.union_pair r1 (r2 + ...)]. *)
+  | rs=separated_nonempty_list(PLUS, nk_diff) { Nkexp.union_right rs }
   ;
 
 nk_diff:
@@ -174,7 +175,9 @@ nk_par:
   ;
 
 nk_at:
-  | RANGESUM; f = IDENT; v1 = NUM; DOTDOT; v2 = NUM { Nkexp.drop (* TODO XXX *) }
+  | RANGESUM; f = IDENT; v1 = NUM; DOTDOT; v2 = NUM 
+    { if v1 > v2 then failwith (Printf.sprintf "line %d: rangesum: empty range %d..%d" $startpos.Lexing.pos_lnum v1 v2);
+      Nkexp.range_filter (Field.get_or_assign_fid f) v1 v2 }
   | f = IDENT; TST; v = NUM { Nkexp.filter true (Field.get_or_assign_fid f) (Value.of_int v) }
   | f = IDENT; NTST; v = NUM { Nkexp.filter false (Field.get_or_assign_fid f) (Value.of_int v) }
   | f = IDENT; MOD; v = NUM { Nkexp.modif (Field.get_or_assign_fid f) (Value.of_int v) }

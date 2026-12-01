@@ -8,5 +8,8 @@ let exp_of_string (s: string) : Nkexp.t option =
     | Nkpl_parser.Error s ->
       let (x,y) = Sedlexing.lexing_positions lexbuf in
       Printf.printf "Parse error: %s (%d:%d)\n" (Sedlexing.Utf8.lexeme lexbuf) x.pos_lnum (x.pos_cnum - x.pos_bol);
+      None
+    | Nkpl_lexer.Error m ->
+      Printf.printf "Parse error: %s\n" m;
       None)
 

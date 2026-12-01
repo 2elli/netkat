@@ -78,7 +78,7 @@ let usort (lst: t list) : t list =
   List.rev
 
 (** We have to implement ACI here so that taking derivatives terminates.*)
-let rec union_pair (r1:t) (r2:t) : t =
+let union_pair (r1:t) (r2:t) : t =
   match r1,r2 with
   | Drop, _ -> r2
   | _, Drop -> r1
@@ -94,9 +94,56 @@ let rec union_pair (r1:t) (r2:t) : t =
                    else
                      Union (usort (r1::t2))
   | _, _ -> if eq r1 r2 then r1 else Union (usort [r1;r2])
-and union lst = List.fold_left union_pair Drop lst
 
-let rec seq_pair (r1:t) (r2:t) : t =
+(* [union lst] returns exactly [List.fold_left union_pair Drop lst],
+   but in O(n log n) comparisons instead of O(n^2 log n). The fold re-sorts
+   the whole accumulated list on every step; here the accumulated Union is
+   kept as a balanced set and only turned back into a list at the end.
+
+   The fold has three quirks that the state below reproduces:
+   - [Star r] absorbs [Skip] (and vice versa) only while the accumulator is a
+     single non-Union term;
+   - adding a term already present returns the accumulator unchanged, so a
+     Union taken verbatim from the input (possibly unsorted, or with
+     duplicates) is returned as given until something new is added;
+   - [x + Union t] with [x] in [t] returns that input Union as given.
+   [compare = 0] implies structural equality, so which of two equal copies
+   a set keeps does not matter. *)
+module NkSet = Set.Make (struct type nonrec t = t let compare = compare end)
+
+type union_acc =
+  | Acc_drop
+  | Acc_one of t                       (* a single term, never Drop/Union *)
+  | Acc_union of NkSet.t * t list option
+      (* the set of members; [Some l]: the value is still the input [Union l]
+         verbatim, [None]: the value is [Union (NkSet.elements set)] *)
+
+let union lst =
+  let add_member set raw x =
+    if NkSet.mem x set then Acc_union (set, raw)
+    else Acc_union (NkSet.add x set, None) in
+  let step acc r2 =
+    match acc, r2 with
+    | _, Drop -> acc
+    | Acc_drop, Union l -> Acc_union (NkSet.of_list l, Some l)
+    | Acc_drop, _ -> Acc_one r2
+    | Acc_one (Star r), Skip | Acc_one Skip, Star r -> Acc_one (Star r)
+    | Acc_union (s1, _), Union l2 ->
+        Acc_union (List.fold_left (fun s x -> NkSet.add x s) s1 l2, None)
+    | Acc_union (s1, raw), _ -> add_member s1 raw r2
+    | Acc_one r1, Union l2 ->
+        let s2 = NkSet.of_list l2 in
+        if NkSet.mem r1 s2 then Acc_union (s2, Some l2)
+        else Acc_union (NkSet.add r1 s2, None)
+    | Acc_one r1, _ ->
+        if eq r1 r2 then acc else Acc_union (NkSet.of_list [r1; r2], None) in
+  match List.fold_left step Acc_drop lst with
+  | Acc_drop -> Drop
+  | Acc_one r -> r
+  | Acc_union (_, Some l) -> Union l
+  | Acc_union (s, None) -> Union (NkSet.elements s)
+
+let seq_pair (r1:t) (r2:t) : t =
   match r1,r2 with
   | Drop, _ -> Drop
   | _, Drop -> Drop
@@ -106,7 +153,30 @@ let rec seq_pair (r1:t) (r2:t) : t =
   | Seq t1, _ -> Seq (t1 @ [r2])
   | _, Seq t2 -> Seq (r1::t2)
   | _, _ -> Seq [r1; r2]
-and seq lst = List.fold_left seq_pair Skip lst
+
+(* [seq lst] returns exactly [List.fold_left seq_pair Skip lst] in
+   linear time. The fold appends with [t1 @ [r2]], which is quadratic in the
+   length of the sequence (Spp.to_exp builds [f!=v1 . f!=v2 . ...] chains as
+   long as a range). Here the pieces are collected in reverse and
+   concatenated once. Any Drop makes the result Drop, as in the fold. *)
+let seq lst =
+  let exception Dropped in
+  (* [`Skip], [`One x] with x not Skip/Drop/Seq, or [`Chunks] (reversed
+     pieces of a Seq) *)
+  let step acc r2 =
+    match acc, r2 with
+    | _, Drop -> raise Dropped
+    | _, Skip -> acc
+    | `Skip, _ -> (match r2 with Seq l -> `Chunks [l] | _ -> `One r2)
+    | `One r1, Seq t2 -> `Chunks [r1 :: t2]
+    | `One r1, _ -> `Chunks [[r1; r2]]
+    | `Chunks cs, Seq t2 -> `Chunks (t2 :: cs)
+    | `Chunks cs, _ -> `Chunks ([r2] :: cs) in
+  match List.fold_left step `Skip lst with
+  | `Skip -> Skip
+  | `One r -> r
+  | `Chunks cs -> Seq (List.concat (List.rev cs))
+  | exception Dropped -> Drop
 
 let star (r0:t) : t =
   match r0 with

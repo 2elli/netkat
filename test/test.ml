@@ -392,6 +392,315 @@ let simulate_regression_exhaustive_domain_recovers_default_values () =
   Alcotest.(check (list int)) "Exhaustive recovers all four values via the separate sw=2 branch"
     [0; 1; 2; 3] (b_values_at_sw1 exhaustive_traces)
 
+(* FIX-01: [rangesum f a..b] must parse to the union f=a + ... + f=b (it used
+   to parse to [drop]), and an empty range a > b must be rejected. *)
+let parse_exp s =
+  let lexbuf = Sedlexing.Utf8.from_string s in
+  let lexer = Sedlexing.with_tokenizer (Nkpl_lexer.token (Nkpl_lexer.fresh_state ())) lexbuf in
+  MenhirLib.Convert.Simplified.traditional2revised Nkpl_parser.single_exp lexer
+
+let rangesum_is_union () =
+  let fr = Field.get_or_assign_fid "@rsx" in
+  let filt v = Nkexp.filter true fr (Value.of_int v) in
+  let parsed = parse_exp "rangesum @rsx 1..3" in
+  Alcotest.(check int) "rangesum @rsx 1..3 = @rsx=1 + @rsx=2 + @rsx=3" 0
+    (Nkexp.compare parsed (Nkexp.union [filt 1; filt 2; filt 3]));
+  Alcotest.(check bool) "rangesum is not drop" true (Nkexp.compare parsed Nkexp.drop <> 0);
+  Alcotest.(check int) "singleton range" 0
+    (Nkexp.compare (parse_exp "rangesum @rsx 2..2") (filt 2));
+  let semantic cmd =
+    match snd (Interp.interp_string (fun _ -> ()) (Env.empty, None) cmd) with
+    | [Interp.Success _] -> true
+    | _ -> false in
+  Alcotest.(check bool) "semantically equal to hand-written union" true
+    (semantic "check rangesum @rsx 1..3 \u{2261} @rsx=1 \u{222A} @rsx=2 \u{222A} @rsx=3");
+  Alcotest.(check bool) "semantically non-empty" true
+    (semantic "check rangesum @rsx 1..3 \u{2262} \u{2205}")
+
+let rangesum_empty_range_errors () =
+  Alcotest.check_raises "rangesum @rsx 3..1 raises"
+    (Failure "line 1: rangesum: empty range 3..1")
+    (fun () -> ignore (parse_exp "rangesum @rsx 3..1"))
+
+(* FIX-02: Nkexp.compare must distinguish Diff/Xor nodes that differ in either
+   operand, keep equal pairs at 0, and be antisymmetric. *)
+let nkexp_compare_diff_xor () =
+  let a = Nkexp.Filter (true, fa, v0) in
+  let b = Nkexp.Filter (true, fa, v1) in
+  let c = Nkexp.Mod (fb, v2) in
+  let ne msg x y = Alcotest.(check bool) msg true (Nkexp.compare x y <> 0) in
+  let eq0 msg x y = Alcotest.(check int) msg 0 (Nkexp.compare x y) in
+  ne "Diff(a,b) <> Diff(a,c)" (Nkexp.Diff (a, b)) (Nkexp.Diff (a, c));
+  ne "Diff(a,b) <> Diff(c,b)" (Nkexp.Diff (a, b)) (Nkexp.Diff (c, b));
+  ne "Xor(a,b) <> Xor(a,c)" (Nkexp.Xor (a, b)) (Nkexp.Xor (a, c));
+  ne "Xor(a,b) <> Xor(c,b)" (Nkexp.Xor (a, b)) (Nkexp.Xor (c, b));
+  eq0 "Diff(a,b) = Diff(a,b)" (Nkexp.Diff (a, b)) (Nkexp.Diff (a, b));
+  eq0 "Xor(a,b) = Xor(a,b)" (Nkexp.Xor (a, b)) (Nkexp.Xor (a, b));
+  let sample = [ a; b; c;
+    Nkexp.Diff (a, b); Nkexp.Diff (a, c); Nkexp.Diff (c, b); Nkexp.Diff (b, a);
+    Nkexp.Xor (a, b); Nkexp.Xor (a, c); Nkexp.Xor (c, b); Nkexp.Xor (b, a) ] in
+  List.iter (fun x -> List.iter (fun y ->
+    let sgn n = Stdlib.compare n 0 in
+    Alcotest.(check int) "antisymmetry"
+      (sgn (Nkexp.compare x y)) (- (sgn (Nkexp.compare y x)))) sample) sample
+
+(* ---- Linear Nk.union / Nk.seq / Spp.union / Sp.union ----
+   The references below are verbatim copies of the old left folds, so
+   the new implementations are checked against the old behaviour even if
+   union_pair/seq_pair change later. *)
+module Fix04_ref = struct
+  open Nk
+  let usort (lst: t list) : t list =
+    List.sort compare lst |>
+    List.fold_left (fun r x ->
+      match r with
+      | [] -> [x]
+      | p::rem -> if eq x p then r else x::r
+      ) [] |>
+    List.rev
+  let union_pair (r1:t) (r2:t) : t =
+    match r1,r2 with
+    | Drop, _ -> r2
+    | _, Drop -> r1
+    | Star r, Skip
+    | Skip, Star r -> Star r
+    | Union t1, Union t2 -> Union (usort (t1 @ t2))
+    | Union t1, _ -> if List.exists (fun x -> eq x r2) t1 then r1
+                     else Union (usort (r2::t1))
+    | _, Union t2 -> if List.exists (fun x -> eq x r1) t2 then r2
+                     else Union (usort (r1::t2))
+    | _, _ -> if eq r1 r2 then r1 else Union (usort [r1;r2])
+  let union lst = List.fold_left union_pair Drop lst
+  let seq_pair (r1:t) (r2:t) : t =
+    match r1,r2 with
+    | Drop, _ -> Drop
+    | _, Drop -> Drop
+    | Skip, _ -> r2
+    | _, Skip -> r1
+    | Seq t1, Seq t2 -> Seq (t1 @ t2)
+    | Seq t1, _ -> Seq (t1 @ [r2])
+    | _, Seq t2 -> Seq (r1::t2)
+    | _, _ -> Seq [r1; r2]
+  let seq lst = List.fold_left seq_pair Skip lst
+end
+
+let fix04_pick l = List.nth l (Random.int (List.length l))
+
+(* Terms that exercise every branch of the folds: Drop, Skip, Star/Skip
+   absorption, raw Unions/Seqs (unsorted, duplicated, empty, singleton,
+   nested), and random NetKAT terms. *)
+let rec fix04_term depth =
+  let atom () = fix04_pick [
+    (fun () -> Nk.Drop); (fun () -> Nk.Skip); (fun () -> Nk.Dup);
+    (fun () -> Nk.Filter (Random.bool (), fix04_pick [fa; fb], Value.of_int (Random.int 3)));
+    (fun () -> Nk.Mod (fix04_pick [fa; fb], Value.of_int (Random.int 3)));
+    (fun () -> Nk.Star (Nk.Filter (true, fa, Value.of_int (Random.int 2))));
+    (fun () -> Nk.rand_dupless [fa; fb] [v0; v1] 2);
+  ] () in
+  if depth = 0 then atom ()
+  else match Random.int 4 with
+    | 0 -> Nk.Union (fix04_list (depth - 1) 4)
+    | 1 -> Nk.Seq (fix04_list (depth - 1) 4)
+    | _ -> atom ()
+and fix04_list depth n = List.init (Random.int (n + 1)) (fun _ -> fix04_term depth)
+
+let fix04_nk_union_matches_fold () =
+  Random.init 4;
+  for _ = 1 to 3000 do
+    let l = fix04_list 2 12 in
+    if Nk.union l <> Fix04_ref.union l then
+      Alcotest.failf "Nk.union differs from fold on [%s]"
+        (String.concat "; " (List.map Nk.to_string l))
+  done
+
+let fix04_nk_seq_matches_fold () =
+  Random.init 5;
+  for _ = 1 to 3000 do
+    let l = fix04_list 2 12 in
+    if Nk.seq l <> Fix04_ref.seq l then
+      Alcotest.failf "Nk.seq differs from fold on [%s]"
+        (String.concat "; " (List.map Nk.to_string l))
+  done
+
+let fix04_spp_union_matches_fold () =
+  Random.init 6;
+  for _ = 1 to 500 do
+    let l = List.init (Random.int 10) (fun _ ->
+      Deriv.e (Nk.rand_dupless [fa; fb; fc] [v0; v1; v2] 3)) in
+    let fold = List.fold_left Spp.union_pair Spp.drop l in
+    Alcotest.(check bool) "Spp.union == fold" true (Spp.union l == fold)
+  done;
+  (* many distinct values of one field: the case the balanced tree is for *)
+  let l = List.init 300 (fun i -> Spp.filter (i mod 3 <> 0) fd (Value.of_int i)) in
+  Alcotest.(check bool) "Spp.union == fold (wide)" true
+    (Spp.union l == List.fold_left Spp.union_pair Spp.drop l)
+
+let fix04_sp_union_matches_fold () =
+  Random.init 7;
+  let rec rsp d =
+    if d = 0 then
+      let pk = Pk.singleton (fix04_pick [fa; fb; fc]) (Value.of_int (Random.int 3)) in
+      if Random.bool () then Sp.of_pk pk else Sp.neg (Sp.of_pk pk)
+    else match Random.int 3 with
+      | 0 -> Sp.seq_pair (rsp (d - 1)) (rsp (d - 1))
+      | 1 -> Sp.union_pair (rsp (d - 1)) (rsp (d - 1))
+      | _ -> rsp 0 in
+  for _ = 1 to 500 do
+    let l = List.init (Random.int 10) (fun _ -> rsp 3) in
+    Alcotest.(check bool) "Sp.union == fold" true
+      (Sp.union l == List.fold_left Sp.union_pair Sp.drop l)
+  done
+
+(* Generous bound: the old left folds did not finish in 120 s; ~1 s after. *)
+let fix04_wide_range_scales () =
+  let t0 = Unix.gettimeofday () in
+  let fs = List.init 65536 (fun i -> Nk.filter true fd (Value.of_int i)) in
+  let u = Nk.union (List.rev fs) in
+  (match u with
+   | Nk.Union l -> Alcotest.(check int) "members" 65536 (List.length l)
+   | _ -> Alcotest.fail "expected a Union");
+  let spp = Deriv.e u in
+  let back = Spp.to_exp spp in
+  ignore (Nk.to_string back);
+  let dt = Unix.gettimeofday () -. t0 in
+  if dt > 20.0 then Alcotest.failf "65536-value union took %.1f s (bound 20 s)" dt
+
+(* ---- Parser sums via Nkexp.union_right ----
+   Verbatim copy of the old Nkexp.union_pair; the parser used to
+   build [e1 + (e2 + ... + eN)] with it, one call per [+]. *)
+module Fix04_ref_nkexp = struct
+  open Nkexp
+  let union_pair (r1:t) (r2:t) : t =
+    match r1,r2 with
+    | Drop, _ -> r2
+    | _, Drop -> r1
+    | Star r, Skip
+    | Skip, Star r -> Star r
+    | Union t1, Union t2 -> Union (t1 @ t2)
+    | Union t1, _ -> if List.exists (fun x -> eq x r2) t1 then r1 else Union (r2::t1)
+    | _, Union t2 -> if List.exists (fun x -> eq x r1) t2 then r2 else Union (r1::t2)
+    | _, _ -> if eq r1 r2 then r1 else Union [r1;r2]
+  let union_right lst = List.fold_right union_pair lst Drop
+end
+
+let rec fix04_exp depth =
+  let fe = Field.get_or_assign_fid "@fxa" and fe2 = Field.get_or_assign_fid "@fxb" in
+  let atom () = fix04_pick [
+    (fun () -> Nkexp.Drop); (fun () -> Nkexp.Skip); (fun () -> Nkexp.Dup);
+    (fun () -> Nkexp.Filter (Random.bool (), fix04_pick [fe; fe2], Value.of_int (Random.int 3)));
+    (fun () -> Nkexp.Mod (fix04_pick [fe; fe2], Value.of_int (Random.int 3)));
+    (fun () -> Nkexp.Star (Nkexp.Filter (true, fe, Value.of_int (Random.int 2))));
+    (fun () -> Nkexp.Var (fix04_pick ["x"; "y"]));
+  ] () in
+  if depth = 0 then atom ()
+  else match Random.int 5 with
+    | 0 -> Nkexp.Union (fix04_exp_list (depth - 1) 4)
+    | 1 -> Nkexp.Seq (fix04_exp_list (depth - 1) 4)
+    | 2 -> Nkexp.Diff (fix04_exp (depth - 1), fix04_exp (depth - 1))
+    | _ -> atom ()
+and fix04_exp_list depth n = List.init (Random.int (n + 1)) (fun _ -> fix04_exp depth)
+
+let fix04_nkexp_union_right_matches_fold () =
+  Random.init 8;
+  for _ = 1 to 5000 do
+    let l = fix04_exp_list 2 14 in
+    if Nkexp.compare (Nkexp.union_right l) (Fix04_ref_nkexp.union_right l) <> 0 then
+      Alcotest.failf "Nkexp.union_right differs from fold on [%s]"
+        (String.concat "; " (List.map Nkexp.to_string l))
+  done
+
+(* A parsed [+]-chain equals the old right-nested union_pair of its parsed
+   summands (summands include drop/skip/stars/parenthesised sums). *)
+let fix04_parser_sum_matches_fold () =
+  Random.init 9;
+  let piece () = fix04_pick [
+    (fun () -> Printf.sprintf "@fxa=%d" (Random.int 4));
+    (fun () -> Printf.sprintf "@fxb!=%d" (Random.int 2));
+    (fun () -> "drop"); (fun () -> "skip"); (fun () -> "dup");
+    (fun () -> Printf.sprintf "(@fxa=%d)*" (Random.int 2));
+    (fun () -> Printf.sprintf "(@fxa=%d + @fxb=%d)" (Random.int 3) (Random.int 2));
+    (fun () -> Printf.sprintf "@fxa=%d . @fxb<-%d" (Random.int 2) (Random.int 2));
+  ] () in
+  for _ = 1 to 1000 do
+    let ps = List.init (1 + Random.int 10) (fun _ -> piece ()) in
+    let src = String.concat " + " ps in
+    let expected = Fix04_ref_nkexp.union_right (List.map parse_exp ps) in
+    if Nkexp.compare (parse_exp src) expected <> 0 then
+      Alcotest.failf "parse %S differs from the old fold" src
+  done
+
+(* Before union_right, 16000 terms took ~2 s and grew 4x per doubling. *)
+let fix04_parser_sum_scales () =
+  let n = 32000 in
+  let src = String.concat " + " (List.init n (fun i -> Printf.sprintf "@fxa=%d" (i mod 20000))) in
+  let t0 = Unix.gettimeofday () in
+  let e = parse_exp src in
+  let dt = Unix.gettimeofday () -. t0 in
+  (match e with
+   | Nkexp.Union l -> Alcotest.(check int) "distinct members" 20000 (List.length l)
+   | _ -> Alcotest.fail "expected a Union");
+  if dt > 5.0 then Alcotest.failf "%d-term sum took %.1f s to parse (bound 5 s)" n dt
+
+
+(* ---- Lexer errors raise Nkpl_lexer.Error (never exit) with a line ---- *)
+let lexerr_contains s sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let parse_program src =
+  let lexbuf = Sedlexing.Utf8.from_string src in
+  let lexer = Sedlexing.with_tokenizer (Nkpl_lexer.token (Nkpl_lexer.fresh_state ())) lexbuf in
+  MenhirLib.Convert.Simplified.traditional2revised Nkpl_parser.nkpl_file lexer
+
+(* Parsing [src] must raise Nkpl_lexer.Error (or, for parser actions,
+   Failure) whose message contains every [subs]. *)
+let lexerr_fails ?(failure = false) name src subs =
+  let check m = List.iter (fun sub ->
+    if not (lexerr_contains m sub) then Alcotest.failf "%s: %S lacks %S" name m sub) subs in
+  match parse_program src with
+  | _ -> Alcotest.failf "%s: accepted" name
+  | exception Nkpl_lexer.Error m when not failure -> check m
+  | exception Failure m when failure -> check m
+
+let lexer_errors () =
+  let pre = "a = skip\n-- a comment\n" in
+  let f = lexerr_fails in
+  f "lone colon" (pre ^ "x = @a=1 : @b=2\n") [ "line 3, column 9"; "unrecognized character \":\"" ];
+  f "stray dollar" (pre ^ "x = @a=1 $ @b=2\n") [ "line 3, column 9"; "\"$\"" ];
+  f "unknown math symbol" (pre ^ "x = @a=1 \u{2297} @b=2\n") [ "line 3"; "unknown math symbol" ];
+  f "unknown lowercase letter" (pre ^ "x = \u{03b1}\n") [ "line 3"; "unrecognized character" ];
+  f "unterminated string" (pre ^ "import \"x.nkpl\n") [ "line 3"; "unterminated string" ];
+  f "number out of range" (pre ^ "x = @a=99999999999999999999999\n") [ "line 3"; "out of range" ];
+  f "octet over 255" (pre ^ "x = netsrc(10.0.0.256)\n") [ "line 3"; "invalid network address: 10.0.0.256" ];
+  f "prefix over 32" (pre ^ "x = netsrc(10.0.0.1/33)\n") [ "line 3"; "10.0.0.1/33" ];
+  f ~failure:true "empty rangesum" (pre ^ "x = rangesum @a 3..1\n") [ "line 3"; "empty range" ]
+
+(* The raw lexer raises (no exit), so library users can catch it. *)
+let lexer_raises () =
+  let lexbuf = Sedlexing.Utf8.from_string "@a=1\n  :" in
+  let st = Nkpl_lexer.fresh_state () in
+  match
+    for _ = 1 to 10 do ignore (Nkpl_lexer.token st lexbuf) done
+  with
+  | exception Nkpl_lexer.Error m ->
+      Alcotest.(check string) "message" "line 2, column 2: unrecognized character \":\"" m
+  | () -> Alcotest.fail "no error"
+
+(* The "cidr" keyword is gone: cidr is an ordinary identifier. *)
+let cidr_identifier () =
+  let lexbuf = Sedlexing.Utf8.from_string "cidr" in
+  (match Nkpl_lexer.token (Nkpl_lexer.fresh_state ()) lexbuf with
+   | Nkpl_parser.IDENT "cidr" -> ()
+   | t -> Alcotest.failf "cidr lexes as %s" (Nkpl_lexer.to_string t));
+  let _, (env, _), res =
+    Interp.interp_program_string (fun _ -> ()) (Env.empty, None)
+      "cidr = netsrc(10.0.0.0/8)\nx = cidr . @dport=22\ncheck x . cidr \u{2261} x\n" in
+  (match res with
+   | [ Interp.Success _ ] -> ()
+   | _ -> Alcotest.fail "unexpected check results");
+  Alcotest.(check bool) "cidr bound" true (Env.lookup_val_opt env "cidr" <> None)
+
 let () =
   Alcotest.run "Stub"
   [
@@ -424,6 +733,36 @@ let () =
         Alcotest.test_case "untested_diversify_field_stays_free" `Quick simulate_regression_untested_diversify_field_stays_free;
         Alcotest.test_case "explicit_domain_recovers_default_values" `Quick simulate_regression_explicit_domain_recovers_default_values;
         Alcotest.test_case "exhaustive_domain_recovers_default_values" `Quick simulate_regression_exhaustive_domain_recovers_default_values;
+      ]
+    );
+    ( "rangesum",
+      [
+        Alcotest.test_case "union" `Quick rangesum_is_union;
+        Alcotest.test_case "empty_range_errors" `Quick rangesum_empty_range_errors;
+      ]
+    );
+    ( "nkexp_compare",
+      [
+        Alcotest.test_case "diff_xor" `Quick nkexp_compare_diff_xor;
+      ]
+    );
+    ( "linear_union",
+      [
+        Alcotest.test_case "nk_union_matches_fold" `Quick fix04_nk_union_matches_fold;
+        Alcotest.test_case "nk_seq_matches_fold" `Quick fix04_nk_seq_matches_fold;
+        Alcotest.test_case "spp_union_matches_fold" `Quick fix04_spp_union_matches_fold;
+        Alcotest.test_case "sp_union_matches_fold" `Quick fix04_sp_union_matches_fold;
+        Alcotest.test_case "wide_range_scales" `Quick fix04_wide_range_scales;
+        Alcotest.test_case "nkexp_union_right_matches_fold" `Quick fix04_nkexp_union_right_matches_fold;
+        Alcotest.test_case "parser_sum_matches_fold" `Quick fix04_parser_sum_matches_fold;
+        Alcotest.test_case "parser_sum_scales" `Quick fix04_parser_sum_scales;
+      ]
+    );
+    ( "lexer_errors",
+      [
+        Alcotest.test_case "parse_errors" `Quick lexer_errors;
+        Alcotest.test_case "lexer_raises" `Quick lexer_raises;
+        Alcotest.test_case "cidr_identifier" `Quick cidr_identifier;
       ]
     );
   ]
