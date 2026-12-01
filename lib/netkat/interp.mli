@@ -28,3 +28,21 @@ val interp_cmds_with_env : (string -> unit) -> (Env.t * Value.S.t Field.M.t opti
 val interp_file_with_env : (string -> unit) -> (Env.t * Value.S.t Field.M.t option) -> string -> (string * (Nkcmd.t list * (Env.t * Value.S.t Field.M.t option) * result list))
 
 val result_list_to_json : result list -> string
+
+(** UPDATE-04: clears the declaration tables (Decl, Nkiface, Nkopaque);
+    [interp_file] and [load_file] do this first. *)
+val reset_declarations : unit -> unit
+
+(** UPDATE-04: interprets a top-level file with fresh declaration tables and
+    returns its environment and check results, or the first netkat error
+    (a syntax error, a declaration error, a check over an opaque predicate
+    without a mode) instead of printing it and exiting. Backends read the
+    declarations from Nkiface and Nkopaque afterwards. *)
+val load_file :
+  ?assume:(Field.S.t -> Nk.t option) ->
+  (string -> unit) -> string -> (Env.t * result list, Decl.kind * string) Stdlib.result
+(** UPDATE-07: [assume fields], when it returns [Some g], is a test
+    conjoined in front of both sides of every check of the file (plain,
+    [always]/[sometimes], inside [for] and imported files); [fields] are the
+    fields the two evaluated sides name. The checks then range over the
+    packets [g] accepts. nktables passes [Family.well_formed]. *)

@@ -18,9 +18,19 @@ type dmode =
   | DExhaustive
   | DExplicit of dvalue list
 
+(** UPDATE-04: the mode of [check always ...] / [check sometimes ...]: the
+    check must hold for every / for some value of the opaque predicates it
+    depends on (Nkopaque). *)
+type quant = Always | Sometimes
+
 type t =
   | Import of string
   | Check of string option * bool * Nkexp.t * Nkexp.t
+  | QCheck of quant * string option * bool * Nkexp.t * Nkexp.t
+      (** UPDATE-04: [check always|sometimes ["tag"] e1 == e2] *)
+  | Declare of string
+      (** UPDATE-04: a declaration recorded while parsing (bind); a no-op
+          when run. The string is its source form. *)
   | Print of Nkexp.t
   | Prints of string
   | Tikz of Nkexp.t

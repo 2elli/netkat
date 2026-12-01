@@ -16,3 +16,18 @@ val to_exp : direction -> t -> Nkexp.t
     the prefix, e.g. 192.168.1.1/24 = @src0=192;@src1=168;@src2=1. A prefix
     that is not a multiple of 8 becomes a union over the matching values of
     the partially-covered octet. *)
+
+val to_int : t -> int
+(** The address as a 32-bit integer (host bits included). *)
+
+val of_int : int -> int -> t
+(** [of_int n p] is the address [n] with prefix [p]. *)
+
+val blocks_of_range : int -> int -> t list
+(** The fewest prefix-aligned CIDR blocks whose union is exactly the
+    addresses [lo..hi] (inclusive, as 32-bit integers), lowest first.
+    Raises [Invalid_argument] on an empty or out-of-range interval. *)
+
+val range_to_exp : direction -> t -> t -> Nkexp.t
+(** [range_to_exp dir a b] is the union of [to_exp dir] over
+    [blocks_of_range a b]. Both bounds must be /32; fails if [a > b]. *)

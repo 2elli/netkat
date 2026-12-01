@@ -41,11 +41,18 @@ let compare spp1ref spp2ref =
           else if cmp_ms > 0 then 1
           else magic_compare d1 d2
 
+(* FEATURE-01: the [fms] hash folds in each branch's value and the
+   accumulator. It used to restart at 0 for every branch and drop [v], so
+   every SPP of the form [f!=v1 . f!=v2 . ...] (empty branches) hashed
+   alike and the hash-consing pool and memo tables degraded to linear scans
+   with O(k) equality checks. The hash is only used for lookups (and
+   [compare], which nothing outside this module uses), so no result
+   changes. *)
 let init_hash (f, fms, ms, d) =
   let fms_v =
     Value.M.fold
       (fun v m acc ->
-        Value.M.fold (fun x y acc -> Hashtbl.hash (x, get_hash !y, acc)) m 0)
+        Value.M.fold (fun x y acc -> Hashtbl.hash (x, get_hash !y, acc)) m (Hashtbl.hash (v, acc)))
       fms (get_hash Drop)
   in
   let ms_v =
@@ -411,7 +418,20 @@ let union_pair =
   in
   Memo_op.memo2_com Union union_pair
 
-let union = List.fold_left union_pair drop
+(* FIX-04: union is associative and commutative and the representation is
+   canonical (hash-consed), so reducing the list pairwise as a balanced tree
+   returns the same physical value as [List.fold_left union_pair drop], with
+   O(n log n) work instead of the fold's O(n^2) when the n terms test
+   distinct values of one field. *)
+let union lst =
+  let rec pairs acc = function
+    | a :: b :: rest -> pairs (union_pair a b :: acc) rest
+    | l -> List.rev_append acc l in
+  let rec go = function
+    | [] -> drop
+    | [x] -> x
+    | l -> go (pairs [] l) in
+  go lst
 let union_map_pair = map_op_pair union_pair
 let union_maps = map_op union_pair
 
@@ -463,7 +483,21 @@ let seq_pair =
   in
   Memo_op.memo2_uncom Seq seq_pair
 
-let seq = List.fold_left seq_pair skip
+(* FEATURE-01 (FIX-04 addendum 2): sequential composition is associative and
+   the representation is canonical, so a balanced pairwise reduction returns
+   the same physical value as [List.fold_left seq_pair skip]. The fold was
+   cubic in practice on a long chain of negative tests on one field, which
+   is what [Nk.neg] makes of a negated range (~(@dport in a..b), or an IPv6
+   prefix whose partial hextet has thousands of values). *)
+let seq lst =
+  let rec pairs acc = function
+    | a :: b :: rest -> pairs (seq_pair a b :: acc) rest
+    | l -> List.rev_append acc l in
+  let rec go = function
+    | [] -> skip
+    | [x] -> x
+    | l -> go (pairs [] l) in
+  go lst
 
 let intersect_pair =
   let intersect_pair self spp1ref spp2ref =

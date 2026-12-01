@@ -94,6 +94,15 @@ val union : t list -> t
     given netkat expressions. *)
 val union_pair : t -> t -> t
 
+(** [union_right l] is [List.fold_right union_pair l drop] (the parser's
+    right-nested [e1 + (e2 + ... + eN)]), computed in O(n log n). *)
+val union_right : t list -> t
+
+(** [range_filter f lo hi] is [f=lo + f=(lo+1) + ... + f=hi], the same
+    expression as [union] of those filters. Raises [Invalid_argument] if
+    [lo > hi]. *)
+val range_filter : field -> int -> int -> t
+
 (** Constructs a netkat expression which is the intersection of a list of
     netkat expressions. *)
 val intersect : t list -> t

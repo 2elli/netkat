@@ -125,6 +125,12 @@ val diversify_keys : ?domains:Value.S.t Field.M.t -> Field.S.t -> t -> Pk.t list
     own local output. *)
 val collect_values : Field.S.t -> t -> Value.S.t Field.M.t
 
+(** FEATURE-11: [exists f sp] is the packets [pk] with [pk[f:=v]] in [sp]
+    for some value [v]; [forall f sp] those with [pk[f:=v]] in [sp] for every
+    [v]. Neither result tests [f]. Linear in the size of [sp]. *)
+val exists : Field.t -> t -> t
+val forall : Field.t -> t -> t
+
 (*---------- Output ------------------ *)
 (** [to_exp sp] is the NetKAT expression corresponding to the SP [sp]. *)
 val to_exp : t -> Nk.t

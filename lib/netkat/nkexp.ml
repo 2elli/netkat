@@ -79,10 +79,10 @@ let rec compare (t1:t) (t2:t) =
   | Intersect s1, Intersect s2 -> List.compare compare s1 s2
   | Intersect _, _ -> -1
   | _, Intersect _ -> 1
-  | Diff (t1,t2), Diff (t3,t4) -> if compare t1 t3 = 0 then compare t1 t3 else compare t2 t4 (* TODO XXX - typo? *)
+  | Diff (t1,t2), Diff (t3,t4) -> let c = compare t1 t3 in if c <> 0 then c else compare t2 t4
   | Diff _, _ -> -1
   | _, Diff _ -> 1
-  | Xor (t1,t2), Xor (t3,t4) -> if compare t1 t3 = 0 then compare t1 t3 else compare t2 t4 (* TODO XXX - typo? *)
+  | Xor (t1,t2), Xor (t3,t4) -> let c = compare t1 t3 in if c <> 0 then c else compare t2 t4
   | Xor _, _ -> -1
   | _, Xor _ -> 1
   | Fwd (a1,s1), Fwd (a2,s2) -> if Option.compare compare a1 a2 = 0 then compare s1 s2 else Option.compare compare a1 a2
@@ -136,6 +136,51 @@ let rec union_pair (r1:t) (r2:t) : t =
   | _, Union t2 -> if List.exists (fun x -> eq x r1) t2 then r2 else Union (r1::t2)
   | _, _ -> if eq r1 r2 then r1 else Union [r1;r2]
 and union lst = List.fold_left union_pair Drop lst
+
+module ExpSet = Set.Make (struct type nonrec t = t let compare = compare end)
+
+(* FIX-04 addendum: [union_right l] returns exactly (up to [compare])
+   [List.fold_right union_pair l Drop], i.e. the parser's right-recursive
+   [e1 + (e2 + (... + eN))], including the fold's quirks. While the
+   accumulator is a [Union], its members are also kept in a set (built lazily
+   from input-sized lists), so the duplicate check is O(log n) instead of
+   [union_pair]'s O(n) scan: O(n log n) overall instead of O(n^2). *)
+let union_right (lst: t list) : t =
+  let members acc set =
+    match set, acc with
+    | Some s, _ -> s
+    | None, Union t -> ExpSet.of_list t
+    | None, _ -> ExpSet.empty in
+  (* state: (acc, set); [set] is [Some] only for a [Union] acc, and then holds
+     exactly its members. *)
+  let step e (acc, set) =
+    match e, acc with
+    | Drop, _ -> (acc, set)
+    | _, Drop -> (e, None)
+    | Star r, Skip
+    | Skip, Star r -> (Star r, None)
+    | Union t1, Union t2 ->
+        let s = List.fold_left (fun s x -> ExpSet.add x s) (members acc set) t1 in
+        (Union (t1 @ t2), Some s)
+    | Union t1, _ -> if List.exists (fun x -> eq x acc) t1 then (e, None) else (Union (acc :: t1), None)
+    | _, Union t2 ->
+        let s = members acc set in
+        if ExpSet.mem e s then (acc, Some s) else (Union (e :: t2), Some (ExpSet.add e s))
+    | _, _ -> if eq e acc then (e, None) else (Union [e; acc], None) in
+  fst (List.fold_right step lst (Drop, None))
+
+(* [f=lo + ... + f=hi]. Filters are equality tests, so for a scalar field this
+   enumeration is already the smallest union of filters equal to the range.
+   It builds the same tree as [union] of the distinct filters (whose fold puts
+   later elements first), in linear time instead of [union]'s quadratic
+   duplicate check. *)
+let range_filter (f: field) (lo: int) (hi: int) : t =
+  if lo > hi then invalid_arg (Printf.sprintf "range_filter: empty range %d..%d" lo hi);
+  let flt v = Filter (true, f, Value.of_int v) in
+  if lo = hi then flt lo
+  else
+    let rec later v acc = if v > hi then acc else later (v + 1) (flt v :: acc) in
+    Union (later (lo + 2) [flt lo; flt (lo + 1)])
 
 let rec seq_pair (r1:t) (r2:t) : t =
   match r1,r2 with

@@ -18,9 +18,19 @@ type dmode =
   | DExhaustive
   | DExplicit of dvalue list
 
+(** UPDATE-04: the mode of [check always ...] / [check sometimes ...]: the
+    check must hold for every / for some value of the opaque predicates it
+    depends on (Nkopaque). *)
+type quant = Always | Sometimes
+
 type t =
   | Import of string
   | Check of string option * bool * Nkexp.t * Nkexp.t
+  | QCheck of quant * string option * bool * Nkexp.t * Nkexp.t
+      (** UPDATE-04: [check always|sometimes ["tag"] e1 == e2] *)
+  | Declare of string
+      (** UPDATE-04: a declaration recorded while parsing (bind); a no-op
+          when run. The string is its source form. *)
   | Print of Nkexp.t
   | Prints of string
   | Tikz of Nkexp.t
@@ -46,6 +56,8 @@ let rec to_string t =
   match t with
   | Import s -> "import \"" ^ s ^ "\""
   | Check (tag, b, e1, e2) -> "check " ^ (match tag with None -> "" | Some s -> "\"" ^ s ^ "\" ") ^ (Nkexp.to_string e1) ^ (if b then "≡" else "≢") ^ (Nkexp.to_string e2)
+  | QCheck (q, tag, b, e1, e2) -> "check " ^ (match q with Always -> "always " | Sometimes -> "sometimes ") ^ (match tag with None -> "" | Some s -> "\"" ^ s ^ "\" ") ^ (Nkexp.to_string e1) ^ (if b then "≡" else "≢") ^ (Nkexp.to_string e2)
+  | Declare s -> s
   | Print e -> "print " ^ (Nkexp.to_string e)
   | Prints s -> "print \"" ^ s ^ "\""
   | Tikz e -> "tikz " ^ (Nkexp.to_string e)
@@ -122,7 +134,8 @@ match e with
 let rec get_field_vals (env: Env.t) c : Value.S.t Field.M.t =
   match c with
   | Import(s) -> Field.M.empty
-  | Check(_, _, e1, e2) ->
+  | Declare _ -> Field.M.empty
+  | Check(_, _, e1, e2) | QCheck(_, _, _, e1, e2) ->
     Field.M.union (fun k v1 v2 -> Some(Value.S.union v1 v2)) (get_field_vals_from_exp env e1) (get_field_vals_from_exp env e2)
   | Print(e) -> get_field_vals_from_exp env e
   | Prints(_) -> Field.M.empty

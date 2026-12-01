@@ -62,6 +62,10 @@ let rec cmd_ast ind (c : Nkcmd.t) =
   | VLet (x, v) -> pad ^ "VLet " ^ x ^ " = " ^ Value.to_string v
   | Check (tag, b, e1, e2) ->
     Printf.sprintf "%sCheck (tag=%s, equiv=%b)\n%s\n%s" pad (opt quote tag) b (sub e1) (sub e2)
+  | QCheck (q, tag, b, e1, e2) ->
+    Printf.sprintf "%sQCheck (%s, tag=%s, equiv=%b)\n%s\n%s" pad
+      (match q with Always -> "always" | Sometimes -> "sometimes") (opt quote tag) b (sub e1) (sub e2)
+  | Declare s -> pad ^ "Declare " ^ quote s
   | Simulate (tag, n, fields, start, e) ->
     let fs =
       String.concat "; " (List.map (fun (f, m) -> field f ^ " -> " ^ dmode_ast m) fields)

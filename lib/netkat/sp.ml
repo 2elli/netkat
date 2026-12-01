@@ -170,7 +170,20 @@ let union_pair =
   in
   Memo_op.memo2_com Union union_pair
 
-let union = List.fold_left union_pair drop
+(* FIX-04: union is associative and commutative and the representation is
+   canonical (hash-consed), so reducing the list pairwise as a balanced tree
+   returns the same physical value as [List.fold_left union_pair drop], with
+   O(n log n) work instead of the fold's O(n^2) when the n terms test
+   distinct values of one field. *)
+let union lst =
+  let rec pairs acc = function
+    | a :: b :: rest -> pairs (union_pair a b :: acc) rest
+    | l -> List.rev_append acc l in
+  let rec go = function
+    | [] -> drop
+    | [x] -> x
+    | l -> go (pairs [] l) in
+  go lst
 
 let le sp1ref sp2ref =
   let sp1, sp2 = (!sp1ref, !sp2ref) in
@@ -222,6 +235,43 @@ let neg =
 
 let diff t1 t2 = intersect_pair t1 (neg t2)
 let xor t1 t2 = union_pair (diff t1 t2) (diff t2 t1)
+
+(* FEATURE-11: cylindrification (KATch [1], Appendix B: exists/forall :
+   F -> SP -> SP). [exists f sp] is the packets that are in [sp] for some
+   value of [f], [forall f sp] those in [sp] for every value of [f]. A node
+   on [f] has explicit branches for the values [sp] mentions and a default
+   for all other values -- an infinite, hence non-empty, set -- so the
+   default always takes part. Fields are ordered root-first, so below a node
+   on a field after [f] nothing tests [f]. Memoised per call: O(|sp|). *)
+module Phys_tbl = Hashtbl.Make (struct
+  type t = sp ref
+  let equal = ( == )
+  let hash x = get_hash !x
+end)
+
+let quantify (combine : t list -> t) (f : Field.t) (spref : t) : t =
+  let memo = Phys_tbl.create 64 in
+  let rec go spref =
+    match !spref with
+    | Skip | Drop -> spref
+    | Union (g, vm, d, _) ->
+      let c = Field.compare g f in
+      if c > 0 then spref
+      else
+        match Phys_tbl.find_opt memo spref with
+        | Some r -> r
+        | None ->
+          let r =
+            if c = 0 then combine (d :: List.map snd (Value.M.bindings vm))
+            else mk (g, Value.M.map go vm, go d)
+          in
+          Phys_tbl.add memo spref r;
+          r
+  in
+  go spref
+
+let exists f sp = quantify union f sp
+let forall f sp = quantify intersect f sp
 
 let rec to_exp_inner = function
   | Skip -> Nk.skip

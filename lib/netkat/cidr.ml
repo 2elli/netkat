@@ -49,3 +49,48 @@ let to_exp (dir : direction) ({ octets; prefix } : t) : Nkexp.t =
       [ Nkexp.union (List.init size (fun i -> test full (base + i))) ]
   in
   match fulls @ partial with [] -> Nkexp.skip | es -> Nkexp.seq es
+
+(* ---- address ranges (FEATURE-02; UPDATE-08: netsrc(A..B), netdst(A..B)) ---- *)
+
+let to_int ({ octets = a, b, c, d; _ } : t) : int =
+  (a lsl 24) lor (b lsl 16) lor (c lsl 8) lor d
+
+let of_int (n : int) (prefix : int) : t =
+  {
+    octets = ((n lsr 24) land 255, (n lsr 16) land 255, (n lsr 8) land 255, n land 255);
+    prefix;
+  }
+
+(* The fewest CIDR blocks whose union is exactly [lo, hi]: from [lo], take the
+   largest block that is aligned at [lo] and does not pass [hi]. *)
+let blocks_of_range (lo : int) (hi : int) : t list =
+  if lo < 0 || hi > 0xFFFFFFFF || lo > hi then
+    invalid_arg (Printf.sprintf "Cidr.blocks_of_range: bad range %d..%d" lo hi);
+  let rec go lo acc =
+    if lo > hi then List.rev acc
+    else
+      let rec grow k =
+        (* block of size 2^(k+1) still aligned and inside? *)
+        if k < 32 && lo land ((1 lsl (k + 1)) - 1) = 0 && lo + (1 lsl (k + 1)) - 1 <= hi
+        then grow (k + 1)
+        else k
+      in
+      let k = grow 0 in
+      go (lo + (1 lsl k)) (of_int lo (32 - k) :: acc)
+  in
+  go lo []
+
+let range_to_exp (dir : direction) (lo : t) (hi : t) : Nkexp.t =
+  let host c =
+    if c.prefix <> 32 then
+      failwith
+        (Printf.sprintf "address range bound %s must be a single address"
+           (to_string c));
+    to_int c
+  in
+  let l = host lo and h = host hi in
+  if l > h then
+    failwith
+      (Printf.sprintf "address range %s..%s is empty" (to_string lo)
+         (to_string hi));
+  Nkexp.union (List.map (to_exp dir) (blocks_of_range l h))

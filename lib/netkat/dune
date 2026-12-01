@@ -1,4 +1,4 @@
-(menhir (modules nkpl_parser) (flags --explain --dump --exn-carries-state))
+(menhir (modules nkpl_parser) (flags --explain --dump --exn-carries-state --strict))
 
 (env
   (dev

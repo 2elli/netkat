@@ -10,6 +10,11 @@ let get_macro s = match (Hashtbl.find_opt macros s) with
 
 let add_constant s i = Hashtbl.replace constants s i
 let add_macro s e = Hashtbl.replace macros s e
+
+(* UPDATE-04: the source line of a rule, for declaration errors. The lexer
+   reads one token ahead, so this is the line of the token after the rule's
+   first one, which for every rule using it is on the same line. *)
+let line (p : Lexing.position) = p.Lexing.pos_lnum
 %}
 
 %token LPAR RPAR EOF
@@ -17,6 +22,10 @@ let add_macro s e = Hashtbl.replace macros s e
 %token NETSRC
 %token NETDST
 %token <Cidr.t> CIDR
+%token INTERFACE ALWAYS SOMETIMES
+%token <string * string> BIND
+%token <string> HEXADDR
+%token <string * string> ANNOT
 %token ARROW LAMBDA
 %token PLUS DIFF AND DOT STAR NEG XOR
 %token FWD BWD EXISTS FORALL REP SIMULATE LBRACE RBRACE LCURLY RCURLY COM
@@ -57,15 +66,34 @@ nkpl_cmd:
   | CHECK; tag=check_tag; e1=nk_exp; EQUIV; e2=nk_exp { Nkcmd.Check (tag, true, e1, e2) }
   | CHECK; tag=check_tag; e1=nk_exp; NEQUIV; e2=nk_exp { Nkcmd.Check (tag, false, e1, e2) }
   | CHECK; tag=check_tag; e1=nk_exp; LEQ; e2=nk_exp { Nkcmd.Check (tag, true, Nkexp.Union([e1;e2]), e2) }
+  (* UPDATE-04: check modes over opaque predicates (Nkopaque, Interp) *)
+  | CHECK; q=quant; tag=check_tag; e1=nk_exp; EQUIV; e2=nk_exp { Nkcmd.QCheck (q, tag, true, e1, e2) }
+  | CHECK; q=quant; tag=check_tag; e1=nk_exp; NEQUIV; e2=nk_exp { Nkcmd.QCheck (q, tag, false, e1, e2) }
+  | CHECK; q=quant; tag=check_tag; e1=nk_exp; LEQ; e2=nk_exp { Nkcmd.QCheck (q, tag, true, Nkexp.Union([e1;e2]), e2) }
+  (* UPDATE-04: declarations (Nkiface, Nkopaque). UPDATE-08: no zone, vlan
+     or opaque; a predicate is the plain macro N = @N=1, and `bind @N = ...`
+     makes the field @N opaque. *)
+  | INTERFACE; n=IDENT; d=iface_dev { Nkiface.declare ~line:(line $startpos) n d }
+  | b=BIND { Nkopaque.bind ~line:(line $startpos) (fst b) (snd b) }
   | PRINT; e=nk_exp { Nkcmd.Print e }
   | PRINT; s=FILENAME { Nkcmd.Prints s }
   | TIKZ; e=nk_exp { Nkcmd.Tikz e }
-  | var=IDENT; TST; e=nk_exp { add_macro var e; Nkcmd.Let (var,e) }
-  | var=IDENT; TST; v=NUM { add_constant var v; Nkcmd.VLet (var, Value.of_int v) }
+  | var=IDENT; TST; e=nk_exp { Decl.bind ~line:(line $startpos) var; add_macro var e; Nkcmd.Let (var,e) }
+  | var=IDENT; TST; v=NUM { Decl.bind ~line:(line $startpos) var; add_constant var v; Nkcmd.VLet (var, Value.of_int v) }
   | REP; e=nk_exp { Nkcmd.Rep e }
   | SIMULATE; tag=check_tag; mr=max_rounds_opt; fs=fields_opt; p=packet_opt; e=nk_exp { Nkcmd.Simulate (tag, mr, fs, p, e) }
   | FOR; var=IDENT; IN; i_0=NUM; DOTDOT; i_n=NUM; DO; c=nkpl_cmd { Nkcmd.For (var, i_0, i_n, c) }
   (*| e=nk_exp { print_string ">> EXPR\n"; Nkcmd.Print e } *)
+  ;
+
+quant:
+  | ALWAYS { Nkcmd.Always }
+  | SOMETIMES { Nkcmd.Sometimes }
+  ;
+
+iface_dev:
+  | { None }
+  | TST; s=FILENAME { Some s }
   ;
 
 check_tag:
@@ -132,8 +160,9 @@ nk_exp:
   ;
 
 nk_sum:
-  | r1=nk_diff; PLUS; r2=nk_sum { Nkexp.union_pair r1 r2 }
-  | r=nk_diff { r }
+  (* FIX-04 addendum: one O(n log n) union of the whole chain; same value as
+     the right-nested [Nkexp.union_pair r1 (r2 + ...)]. *)
+  | rs=separated_nonempty_list(PLUS, nk_diff) { Nkexp.union_right rs }
   ;
 
 nk_diff:
@@ -174,19 +203,35 @@ nk_par:
   ;
 
 nk_at:
-  | RANGESUM; f = IDENT; v1 = NUM; DOTDOT; v2 = NUM { Nkexp.drop (* TODO XXX *) }
-  | f = IDENT; TST; v = NUM { Nkexp.filter true (Field.get_or_assign_fid f) (Value.of_int v) }
-  | f = IDENT; NTST; v = NUM { Nkexp.filter false (Field.get_or_assign_fid f) (Value.of_int v) }
-  | f = IDENT; MOD; v = NUM { Nkexp.modif (Field.get_or_assign_fid f) (Value.of_int v) }
-  | f = IDENT; TST; v = IDENT { (*match get_constant v with Some(i) -> Nkexp.filter true (Field.get_or_assign_fid f) (Value.of_int i) | None ->*) Nkexp.vfilter true (Field.get_or_assign_fid f) v }
-  | f = IDENT; NTST; v = IDENT { (*match get_constant v with Some(i) -> Nkexp.filter false (Field.get_or_assign_fid f) (Value.of_int i) | None ->*) Nkexp.vfilter false (Field.get_or_assign_fid f) v }
-  | f = IDENT; MOD; v = IDENT { (*match get_constant v with Some(i) -> Nkexp.modif (Field.get_or_assign_fid f) (Value.of_int i) | None ->*) Nkexp.vmodif (Field.get_or_assign_fid f) v }
+  | RANGESUM; f = IDENT; v1 = NUM; DOTDOT; v2 = NUM
+    { if v1 > v2 then
+        Decl.fail ~line:(line $startpos) Decl.Syntax "rangesum: empty range %d..%d" v1 v2;
+      Nkexp.range_filter (Field.get_or_assign_fid f) v1 v2 }
+  (* Field tests go through Macro, which enforces the declarations (@iif/@oif
+     names) and rejects @src6/@dst6 written as fields. *)
+  | f = IDENT; TST; v = NUM { Macro.test ~line:(line $startpos) true f v }
+  | f = IDENT; NTST; v = NUM { Macro.test ~line:(line $startpos) false f v }
+  | f = IDENT; MOD; v = NUM { Macro.modif ~line:(line $startpos) f v }
+  | f = IDENT; TST; v = IDENT { Macro.vtest ~line:(line $startpos) true f v }
+  | f = IDENT; NTST; v = IDENT { Macro.vtest ~line:(line $startpos) false f v }
+  | f = IDENT; MOD; v = IDENT { Macro.vmodif ~line:(line $startpos) f v }
   | v=IDENT { Nkexp.Var(v)(*(get_macro v)*) }
-  | NETSRC; LPAR; c=CIDR; RPAR { Cidr.to_exp Cidr.SRC c }
-  | NETDST; LPAR; c=CIDR; RPAR { Cidr.to_exp Cidr.DST c }
+  | NETSRC; LPAR; a=net_arg; RPAR { Macro.net ~line:(line $startpos) Cidr.SRC a }
+  | NETDST; LPAR; a=net_arg; RPAR { Macro.net ~line:(line $startpos) Cidr.DST a }
+  (* FEATURE-09: log("PREFIX") / counter("NAME"), lowered by Nkannot *)
+  | a=ANNOT { Nkannot.lower ~line:(line $startpos) a }
   | DUP { Nkexp.dup }
   | DROP { Nkexp.drop }
   | SKIP { Nkexp.skip }
+  ;
+
+(* UPDATE-08: netsrc(...)/netdst(...) take an IPv4 or IPv6 prefix, address
+   or range of single addresses; the literal decides the family. *)
+net_arg:
+  | c=CIDR { Macro.V4 c }
+  | c1=CIDR; DOTDOT; c2=CIDR { Macro.V4_range (c1, c2) }
+  | a=HEXADDR { Macro.V6 a }
+  | a=HEXADDR; DOTDOT; b=HEXADDR { Macro.V6_range (a, b) }
   ;
 
 %%
