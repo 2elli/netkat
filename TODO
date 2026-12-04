@@ -10,17 +10,20 @@
   with interval/prefix lowering.
 - No native 128-bit values: Value.t = int (63-bit OCaml int), so IPv6
   addresses cannot be represented directly (FEATURE-01).
-- The following do not parse (checked individually with netkat-parse; a full
-  `make parse` run was not repeated):
+- The following do not parse. Full run over all 3792 examples on 2026-12-04
+  (netkat-parse built once, 60 s per file): 3770 parse, these 22 fail, and the
+  results are identical to upstream 1cdf392, so the fork adds no failures:
 examples/examples/nkpl/demo.nkpl
 examples/examples/nkpl/e1.nkpl
 examples/examples/nkpl/e11.nkpl
 examples/examples/nkpl/e12.nkpl
 examples/examples/nkpl/e13.nkpl
+examples/examples/nkpl/e21.nkpl
 examples/examples/nkpl/e22.nkpl
 examples/examples/nkpl/just_set.nkpl
 examples/examples/nkpl/lambad.nkpl
 examples/examples/nkpl/lamgood.nkpl
+examples/examples/nkpl/null.nkpl
 examples/examples/nkpl/paper-e1-noslice.nkpl
 examples/examples/nkpl/paper-e1.nkpl
 examples/examples/nkpl/paper-e2-noslice.nkpl
