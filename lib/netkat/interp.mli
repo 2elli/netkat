@@ -39,10 +39,12 @@ val reset_declarations : unit -> unit
     without a mode) instead of printing it and exiting. Backends read the
     declarations from Nkiface and Nkopaque afterwards. *)
 val load_file :
-  ?assume:(Field.S.t -> Nk.t option) ->
+  ?assume:(Value.S.t Field.M.t -> Nk.t option) ->
   (string -> unit) -> string -> (Env.t * result list, Decl.kind * string) Stdlib.result
-(** UPDATE-07: [assume fields], when it returns [Some g], is a test
+(** UPDATE-07: [assume vals], when it returns [Some g], is a test
     conjoined in front of both sides of every check of the file (plain,
-    [always]/[sometimes], inside [for] and imported files); [fields] are the
-    fields the two evaluated sides name. The checks then range over the
+    [always]/[sometimes], inside [for] and imported files); [vals] maps
+    each field the two evaluated sides name to the constants they test or
+    assign (FIX-07: with the values, a field's domain can be enforced
+    cheaply). The checks then range over the
     packets [g] accepts. nktables passes [Family.well_formed]. *)

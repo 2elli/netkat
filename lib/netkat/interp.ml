@@ -149,16 +149,19 @@ let rec eval ((env: Env.t), (m: Value.S.t Field.M.t option)) (e: Nkexp.t) : (Env
    decides [g . A op g . B]. A test restricts the input packets and nothing
    else, so the check then holds iff A and B agree on every packet [g]
    accepts. nktables passes [Family.well_formed]: one address family per
-   packet. *)
-let assumption : (Field.S.t -> Nk.t option) option ref = ref None
+   packet, every field in its domain. FIX-07: the hook gets every field the
+   sides name with the constants they use, not only the fields, so a
+   domain can be enforced by excluding the named values outside it. *)
+let assumption : (Value.S.t Field.M.t -> Nk.t option) option ref = ref None
 
 let assume e1 e2 =
   match !assumption with
   | None -> (e1, e2)
   | Some wf ->
-    let fields =
-      Field.S.union (Field.keys (Nk.get_field_vals e1)) (Field.keys (Nk.get_field_vals e2)) in
-    (match wf fields with
+    let vals =
+      Field.M.union (fun _ a b -> Some (Value.S.union a b))
+        (Nk.get_field_vals e1) (Nk.get_field_vals e2) in
+    (match wf vals with
      | None -> (e1, e2)
      | Some g -> (Nk.seq [ g; e1 ], Nk.seq [ g; e2 ]))
 

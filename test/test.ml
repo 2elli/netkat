@@ -1078,14 +1078,78 @@ let u7_well_formed_more () =
   (* a property false on some real packet still fails *)
   Alcotest.(check (list bool)) "real counterexample kept" [ false ]
     (r ~assume:wf "check @nfproto=6 . ~(netsrc(2001:db8::/32)) == drop\n");
-  (* checks naming one family's addresses and no @nfproto are unchanged *)
-  Alcotest.(check bool) "no assumption for IPv4-only checks" true
-    (Family.well_formed (Field.S.of_list [ Field.get_or_assign_fid "@src0"; Field.get_or_assign_fid "@proto" ]) = None);
+  (* FIX-07: a check naming no family, domain-bound or address field runs
+     unchanged *)
+  Alcotest.(check bool) "no assumption without such fields" true
+    (Family.well_formed
+       (Field.M.singleton (Field.get_or_assign_fid "@iif") (Value.S.of_list [ Value.of_int 1; Value.of_int 2 ]))
+     = None);
   (* it applies to check modes too *)
   Alcotest.(check (list bool)) "check always" [ true ]
     (r ~assume:wf
        "x = @x=1\nbind @x = limit rate 1/second\n\
         check always @nfproto=4 . ~(netsrc(::1)) . x == @nfproto=4 . x\n")
+
+(* FIX-07 (nktables B5): checks range over packets whose fields are in
+   their domains: @dir 0..1, @proto 0..255, ports 0..65535, address
+   octets 0..255 on their own family. Each source's checks are decided
+   without and with the assumption. *)
+let fix07_domains () =
+  let check msg src ~plain ~wf =
+    Alcotest.(check (list bool)) (msg ^ " (every packet)") plain (u7_results src);
+    Alcotest.(check (list bool)) (msg ^ " (real packets)") wf
+      (u7_results ~assume:Family.well_formed src)
+  in
+  (* the B5 repro: the admin's SSH only reaches with @dir=2 *)
+  check "B5 repro"
+    "admin = netsrc(10.0.1.5)\n\
+     firewall = @proto=6 . @dport!=22 + admin . @proto=6 . @dport=22 . @dir!=0 . @dir!=1\n\
+     check @proto=6 . @dport=22 . admin . firewall !== drop\n\
+     check @proto=6 . @dport=22 . admin . firewall == drop\n"
+    ~plain:[ true; false ] ~wf:[ false; true ];
+  check "@dir has two values"
+    "check @dir!=0 . @dir!=1 !== drop\n\
+     check @dir=0 + @dir=1 == skip\n\
+     check @dir!=0 == @dir=1\n"
+    ~plain:[ true; false; false ] ~wf:[ false; true; true ];
+  check "ports and @proto out of domain"
+    "check @dport=70000 !== drop\n\
+     check @sport=65536 !== drop\n\
+     check @port=65536 !== drop\n\
+     check @proto=256 !== drop\n\
+     check @proto=6 . @dport=65535 !== drop\n"
+    ~plain:[ true; true; true; true; true ] ~wf:[ false; false; false; false; true ];
+  check "every @proto value named"
+    (Printf.sprintf "check %s == skip\n"
+       (String.concat " + " (List.init 256 (Printf.sprintf "@proto=%d"))))
+    ~plain:[ false ] ~wf:[ true ];
+  (* IPv4 octets without @nfproto: 0..255, or all absent (an IPv6 packet) *)
+  check "address octets"
+    "check @src0=300 !== drop\n\
+     check @src0=256 . @src1=10 !== drop\n\
+     check @src0=256 . @src1=256 !== drop\n\
+     check @dst6_0=300 . @nfproto=6 !== drop\n\
+     check @src0=10 . @src1=0 !== drop\n"
+    ~plain:[ true; true; true; true; true ] ~wf:[ false; false; true; false; true ];
+  (* the witness of a passing !== check is a real packet *)
+  let out = Buffer.create 256 in
+  let path = Filename.temp_file "fix07_" ".nkpl" in
+  Out_channel.with_open_bin path (fun oc ->
+      output_string oc "check @dir!=0 . @dport!=0 . @dport!=1 . @proto=6 !== drop\n");
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      match
+        Interp.load_file ~assume:Family.well_formed (Buffer.add_string out) path
+      with
+      | Ok (_, [ Interp.Success _ ]) -> ()
+      | _ -> Alcotest.fail "expected the check to pass");
+  let s = Buffer.contents out in
+  let has sub =
+    let n = String.length sub and m = String.length s in
+    let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+    go 0
+  in
+  Alcotest.(check bool) ("witness @dir=1: " ^ s) true (has "@dir=1");
+  Alcotest.(check bool) "witness @dport=2" true (has "@dport=2")
 
 (* ---- FEATURE-09: log/counter annotations ---- *)
 let f9_annotations () =
@@ -1333,6 +1397,7 @@ let () =
       [
         Alcotest.test_case "well_formed" `Quick u7_well_formed;
         Alcotest.test_case "well_formed_more" `Quick u7_well_formed_more;
+        Alcotest.test_case "fix07_domains" `Quick fix07_domains;
       ]
     );
     ( "feature09_annotations",
