@@ -165,6 +165,40 @@ let assume e1 e2 =
      | None -> (e1, e2)
      | Some g -> (Nk.seq [ g; e1 ], Nk.seq [ g; e2 ]))
 
+(* FIX-08 (nktables B6): what an opaque predicate's construct implies about
+   the packet ([load_file ~implied]): given the binding's text, a test
+   @f=v that holds whenever the predicate does (a lookup in a set of IPv4
+   addresses implies @nfproto=4). Checks then read the predicate [@x=1] as
+   [@f=v . @x=1] and [@x!=1] as its complement [@f!=v + @x!=1], so the
+   predicate is false, not free, on every other packet. *)
+let implication : (string -> (Field.t * Value.t) option) option ref = ref None
+
+let apply_implied (e : Nk.t) : Nk.t =
+  match !implication with
+  | None -> e
+  | Some implied ->
+    let known =
+      List.filter_map (fun n ->
+          Option.bind (Nkopaque.binding n) (fun (_, text) ->
+              Option.map (fun t -> (Field.get_or_assign_fid ("@" ^ n), t)) (implied text)))
+        (Nkopaque.names ()) in
+    let rec go = function
+      | (Nk.Drop | Nk.Skip | Nk.Dup | Nk.Mod _) as e -> e
+      | Nk.Filter (pos, x, _) as e ->
+        (match List.assoc_opt x known with
+         | None -> e
+         | Some (f, v) ->
+           if pos then Nk.seq [ Nk.filter true f v; e ]
+           else Nk.union [ Nk.filter false f v; e ])
+      | Nk.Seq l -> Nk.seq (List.map go l)
+      | Nk.Union l -> Nk.union (List.map go l)
+      | Nk.Intersect l -> Nk.intersect (List.map go l)
+      | Nk.Star e -> Nk.star (go e)
+      | Nk.Diff (a, b) -> Nk.diff (go a) (go b)
+      | Nk.Xor (a, b) -> Nk.xor (go a) (go b)
+    in
+    if known = [] then e else go e
+
 (* UPDATE-04: a parse error prints and exits, except under [load_file],
    which turns it into Decl.Error (Syntax, _) so a caller (nktables) can
    report it. *)
@@ -354,12 +388,15 @@ and interp out (bn: string) ((env: Env.t), (m: Value.S.t Field.M.t option)) (c: 
         ((env'',m''), res@res2)
       ) ((env,m),[]) indexes
 
-and decide_check out ((env: Env.t), (m: Value.S.t Field.M.t option)) name b e1 e2 =
+(* [guard]: a test in front of both sides, on the opaque fields themselves
+   (FIX-08: [apply_implied] does not reinterpret it). *)
+and decide_check ?(guard = Nk.Skip) out ((env: Env.t), (m: Value.S.t Field.M.t option)) name b e1 e2 =
                          let start = Unix.gettimeofday () in
                          let l1 = eval (env,m) e1 in
                          let l2 = eval (env,snd l1) e2 in
-                         let e1' = fst l1 |> meaning in
-                         let e2' = fst l2 |> meaning in
+                         let side l = Nk.seq [ guard; fst l |> meaning |> apply_implied ] in
+                         let e1' = side l1 in
+                         let e2' = side l2 in
                          let e1', e2' = assume e1' e2' in
                          (*printf out ">> CHECKING: %s == %s\n" (Nk.to_string e1') (Nk.to_string e2');*)
                          let a1 = Nka.autom e1' in
@@ -463,8 +500,8 @@ and decide_qcheck out ((env, m) as st) c q name b e1 e2 =
     in
     let show a = String.concat ", " (List.map (fun (f, v) -> (if v then "" else "~") ^ pname f) a) in
     let slice a =
-      let g = Nkexp.Seq (List.map (fun (f, v) -> Nkexp.Filter (v, f, Value.of_int 1)) a) in
-      let st', res = decide_check ignore st None b (Nkexp.Seq [ g; e1 ]) (Nkexp.Seq [ g; e2 ]) in
+      let guard = Nk.seq (List.map (fun (f, v) -> Nk.filter v f (Value.of_int 1)) a) in
+      let st', res = decide_check ~guard ignore st None b e1 e2 in
       (st', a, List.hd res)
     in
     let ok = function Success _ -> true | Fail _ -> false in
@@ -506,12 +543,15 @@ and decide_qcheck out ((env, m) as st) c q name b e1 e2 =
 (* UPDATE-04: runs a top-level file for a backend: fresh declaration tables,
    imports resolved next to [fn], and every netkat error (syntax,
    declarations, check modes) returned instead of printed or raised. *)
-let load_file ?assume out (fn : string) : (Env.t * result list, Decl.kind * string) Stdlib.result =
+let load_file ?assume ?implied out (fn : string) : (Env.t * result list, Decl.kind * string) Stdlib.result =
   reset_declarations ();
-  let saved = !exit_on_parse_error and saved_assumption = !assumption in
+  let saved = !exit_on_parse_error and saved_assumption = !assumption
+  and saved_implication = !implication in
   exit_on_parse_error := false;
   assumption := assume;
-  Fun.protect ~finally:(fun () -> exit_on_parse_error := saved; assumption := saved_assumption) (fun () ->
+  implication := implied;
+  Fun.protect ~finally:(fun () -> exit_on_parse_error := saved; assumption := saved_assumption;
+      implication := saved_implication) (fun () ->
       try
         let _, (_, (env, _), res) = interp_file_with_env out (Env.empty, None) fn in
         Ok (env, res)

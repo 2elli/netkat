@@ -1151,6 +1151,49 @@ let fix07_domains () =
   Alcotest.(check bool) ("witness @dir=1: " ^ s) true (has "@dir=1");
   Alcotest.(check bool) "witness @dport=2" true (has "@dport=2")
 
+(* FIX-08 (nktables B6): a predicate bound to a named set of one family is
+   false on packets of the other. Without [implied] it is free there. *)
+let fix08_implied () =
+  let implied text =
+    let v n = Some (Field.get_or_assign_fid "@nfproto", Value.of_int n) in
+    match String.split_on_char ' ' text with "ip" :: _ -> v 4 | "ip6" :: _ -> v 6 | _ -> None
+  in
+  let run ?implied src =
+    let path = Filename.temp_file "fix08_" ".nkpl" in
+    Out_channel.with_open_bin path (fun oc -> output_string oc src);
+    Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+        match Interp.load_file ~assume:Family.well_formed ?implied (fun _ -> ()) path with
+        | Ok (_, r) -> List.map (function Interp.Success _ -> true | Interp.Fail _ -> false) r
+        | Error (_, m) -> Alcotest.failf "unexpected error: %s" m)
+  in
+  let check msg src ~free ~impl =
+    Alcotest.(check (list bool)) (msg ^ " (free)") free (run src);
+    Alcotest.(check (list bool)) (msg ^ " (implied)") impl (run ~implied src)
+  in
+  let pre = "g = @g=1\nbind @g = ip saddr @s\nh = @h=1\nbind @h = ip6 saddr @t\nl = @l=1\nbind @l = limit rate 1/second\n" in
+  check "IPv4 set on IPv6 packets"
+    (pre ^ "check sometimes @nfproto=6 . g !== drop\n\
+            check always @nfproto=6 . g == drop\n\
+            check always @nfproto=6 . ~g == @nfproto=6\n\
+            check sometimes @nfproto=4 . g !== drop\n\
+            check always @nfproto=4 . g == drop\n")
+    ~free:[ true; false; false; true; false ] ~impl:[ false; true; true; true; false ];
+  check "without @nfproto, by addresses, and both families"
+    (pre ^ "check always g . netsrc(2001:db8::/32) == drop\n\
+            check always g . h == drop\n\
+            check always ~g + ~h == skip\n\
+            check always g + ~g == skip\n")
+    ~free:[ false; false; false; true ] ~impl:[ true; true; true; true ];
+  (* [sometimes ==] must not pass because a slice excludes a family: with g
+     true, IPv6 packets still count, and see g false *)
+  check "sometimes == covers both families"
+    (pre ^ "check sometimes @dport=1 . g == @dport=1\n\
+            check sometimes @dport=1 . g == @dport=1 . @nfproto=4\n")
+    ~free:[ true; false ] ~impl:[ false; true ];
+  check "other predicates stay free"
+    (pre ^ "check sometimes @nfproto=6 . l !== drop\n")
+    ~free:[ true ] ~impl:[ true ]
+
 (* ---- FEATURE-09: log/counter annotations ---- *)
 let f9_annotations () =
   let src =
@@ -1398,6 +1441,7 @@ let () =
         Alcotest.test_case "well_formed" `Quick u7_well_formed;
         Alcotest.test_case "well_formed_more" `Quick u7_well_formed_more;
         Alcotest.test_case "fix07_domains" `Quick fix07_domains;
+        Alcotest.test_case "fix08_implied" `Quick fix08_implied;
       ]
     );
     ( "feature09_annotations",

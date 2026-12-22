@@ -40,6 +40,7 @@ val reset_declarations : unit -> unit
     declarations from Nkiface and Nkopaque afterwards. *)
 val load_file :
   ?assume:(Value.S.t Field.M.t -> Nk.t option) ->
+  ?implied:(string -> (Field.t * Value.t) option) ->
   (string -> unit) -> string -> (Env.t * result list, Decl.kind * string) Stdlib.result
 (** UPDATE-07: [assume vals], when it returns [Some g], is a test
     conjoined in front of both sides of every check of the file (plain,
@@ -47,4 +48,9 @@ val load_file :
     each field the two evaluated sides name to the constants they test or
     assign (FIX-07: with the values, a field's domain can be enforced
     cheaply). The checks then range over the
-    packets [g] accepts. nktables passes [Family.well_formed]. *)
+    packets [g] accepts. nktables passes [Family.well_formed].
+
+    FIX-08: [implied text], when it returns [Some (f, v)], says that an
+    opaque predicate bound to [text] holds only on packets with [f = v]
+    (a lookup in a set of IPv4 addresses, only on IPv4 packets). Checks
+    take the predicate as false on every other packet. *)
